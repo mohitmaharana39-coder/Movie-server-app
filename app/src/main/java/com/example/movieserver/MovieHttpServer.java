@@ -124,6 +124,16 @@ public class MovieHttpServer {
                 return;
             }
 
+            if ("/sub".equals(path)) {
+                DocumentFile sub = findSubtitle(query.get("file"));
+                if (sub == null) {
+                    sendResponse(out, "404 Not Found", "text/plain", "No sub".getBytes());
+                    return;
+                }
+                sendDocument(out, sub, "text/vtt; charset=utf-8");
+                return;
+            }
+
             if ("/thumb".equals(path)) {
                 String name = query.get("file");
                 DocumentFile df = findVideo(name);
@@ -174,6 +184,19 @@ public class MovieHttpServer {
         if (name == null) return null;
         for (DocumentFile f : listVideos()) {
             if (name.equals(f.getName())) return f;
+        }
+        return null;
+    }
+
+    private DocumentFile findSubtitle(String videoName) {
+        if (videoName == null) return null;
+        int dot = videoName.lastIndexOf('.');
+        String base = dot > 0 ? videoName.substring(0, dot) : videoName;
+        String target = base + ".vtt";
+        DocumentFile root = DocumentFile.fromTreeUri(context, treeUri);
+        if (root == null) return null;
+        for (DocumentFile f : root.listFiles()) {
+            if (f.isFile() && target.equalsIgnoreCase(f.getName())) return f;
         }
         return null;
     }
@@ -266,6 +289,22 @@ public class MovieHttpServer {
         out.flush();
     }
 
+    private void sendDocument(OutputStream out, DocumentFile df, String contentType) throws IOException {
+        long len = df.length();
+        String header = "HTTP/1.1 200 OK\r\n"
+                + "Content-Type: " + contentType + "\r\n"
+                + "Content-Length: " + len + "\r\n"
+                + "Connection: close\r\n\r\n";
+        out.write(header.getBytes(StandardCharsets.UTF_8));
+        try (InputStream is = context.getContentResolver().openInputStream(df.getUri())) {
+            if (is == null) return;
+            byte[] buf = new byte[16384];
+            int n;
+            while ((n = is.read(buf)) > 0) out.write(buf, 0, n);
+        }
+        out.flush();
+    }
+
     private void sendFile(OutputStream out, File file, String contentType) throws IOException {
         long len = file.length();
         String header = "HTTP/1.1 200 OK\r\n"
@@ -336,23 +375,38 @@ public class MovieHttpServer {
             "<!DOCTYPE html><html><head><meta charset=\"utf-8\"><title>Player</title><style>"
                     + "*{box-sizing:border-box}body{margin:0;background:#000;color:#fff;font-family:sans-serif;overflow:hidden}"
                     + "video{width:100vw;height:100vh;object-fit:contain;background:#000;display:block}"
-                    + "#bar{position:fixed;bottom:0;left:0;right:0;background:rgba(0,0,0,.78);padding:14px 20px;transition:opacity .4s}"
+                    + "#bar{position:fixed;bottom:0;left:0;right:0;background:rgba(0,0,0,.78);padding:14px 20px;transition:opacity .3s}"
                     + "#bar.hidden{opacity:0;pointer-events:none}.row{display:flex;gap:12px;align-items:center}.top{margin-bottom:10px}"
                     + "#seek{flex:1;height:8px}#time{font-size:14px;min-width:110px;text-align:right;color:#cbd5e1}"
+                    + "#msg{position:fixed;top:14px;left:50%;transform:translateX(-50%);background:rgba(0,0,0,.8);padding:8px 14px;border-radius:6px;font-size:14px;display:none}"
                     + "button,a.btn{padding:8px 16px;font-size:15px;border:2px solid transparent;border-radius:6px;background:#1e293b;color:#fff;text-decoration:none}"
                     + "button:focus,a.btn:focus{background:#2563eb;border-color:#93c5fd;outline:none}</style></head>"
-                    + "<body><video id=\"v\" autoplay playsinline></video><div id=\"bar\">"
+                    + "<body><video id=\"v\" autoplay playsinline preload=\"metadata\" crossorigin=\"anonymous\">"
+                    + "<track id=\"sub\" kind=\"subtitles\" label=\"Subtitles\" default></video>"
+                    + "<div id=\"msg\"></div><div id=\"bar\">"
                     + "<div class=\"row top\"><input id=\"seek\" type=\"range\" min=\"0\" value=\"0\" step=\"1\"><span id=\"time\">0:00 / 0:00</span></div>"
                     + "<div class=\"row\"><a class=\"btn\" href=\"/\">Back</a><button id=\"pp\">Pause</button>"
-                    + "<button id=\"rw\">-15s</button><button id=\"ff\">+15s</button><button id=\"fs\">Full</button></div></div>"
-                    + "<script>const v=document.getElementById('v'),bar=document.getElementById('bar'),seek=document.getElementById('seek'),"
-                    + "timeEl=document.getElementById('time'),pp=document.getElementById('pp');"
-                    + "const f=new URLSearchParams(location.search).get('file');if(f)v.src='/video?file='+encodeURIComponent(f);"
+                    + "<button id=\"rw\">-15s</button><button id=\"ff\">+15s</button>"
+                    + "<button id=\"subBtn\">Sub: On</button><button id=\"fs\">Full</button></div></div>"
+                    + "<script>"
+                    + "const v=document.getElementById('v'),bar=document.getElementById('bar'),seek=document.getElementById('seek'),"
+                    + "timeEl=document.getElementById('time'),pp=document.getElementById('pp'),msg=document.getElementById('msg'),"
+                    + "sub=document.getElementById('sub'),subBtn=document.getElementById('subBtn');"
+                    + "const f=new URLSearchParams(location.search).get('file')||'';"
+                    + "const key='pos_'+f;let t,stallT,lastSave=0,subOn=true;"
+                    + "function note(s){msg.textContent=s;msg.style.display='block';setTimeout(()=>msg.style.display='none',2500);}"
                     + "function fmt(s){if(!isFinite(s))return'0:00';s=Math.floor(s);const h=Math.floor(s/3600),m=Math.floor((s%3600)/60),"
                     + "sec=String(s%60).padStart(2,'0');return h?h+':'+String(m).padStart(2,'0')+':'+sec:m+':'+sec;}"
-                    + "let t;function show(){bar.classList.remove('hidden');clearTimeout(t);if(!v.paused)t=setTimeout(()=>bar.classList.add('hidden'),3000);}"
-                    + "v.ontimeupdate=()=>{seek.max=v.duration||0;seek.value=v.currentTime;timeEl.textContent=fmt(v.currentTime)+' / '+fmt(v.duration);};"
-                    + "v.onplay=()=>{pp.textContent='Pause';show();};v.onpause=()=>{pp.textContent='Play';show();};"
+                    + "function drawUi(){seek.max=v.duration||0;seek.value=v.currentTime;timeEl.textContent=fmt(v.currentTime)+' / '+fmt(v.duration);}"
+                    + "function show(){bar.classList.remove('hidden');drawUi();clearTimeout(t);if(!v.paused)t=setTimeout(()=>bar.classList.add('hidden'),3000);}"
+                    + "if(f){v.src='/video?file='+encodeURIComponent(f);sub.src='/sub?file='+encodeURIComponent(f);}"
+                    + "subBtn.onclick=()=>{if(!v.textTracks||!v.textTracks.length)return;subOn=!subOn;v.textTracks[0].mode=subOn?'showing':'hidden';subBtn.textContent='Sub: '+(subOn?'On':'Off');show();};"
+                    + "v.onloadedmetadata=()=>{const saved=Number(localStorage.getItem(key)||0);if(saved>10&&saved<(v.duration||0)-10){v.currentTime=saved;note('Resumed at '+fmt(saved));}if(v.textTracks&&v.textTracks.length)v.textTracks[0].mode=subOn?'showing':'hidden';};"
+                    + "v.ontimeupdate=()=>{const now=Date.now();if(now-lastSave>5000&&v.currentTime>5){localStorage.setItem(key,Math.floor(v.currentTime));lastSave=now;}if(!bar.classList.contains('hidden'))drawUi();};"
+                    + "function clearStall(){clearTimeout(stallT);}"
+                    + "function armStall(){clearStall();if(v.paused)return;stallT=setTimeout(()=>{if(!v.paused&&v.readyState<3){const s=Math.floor(v.currentTime);localStorage.setItem(key,s);note('Recovering stream...');v.load();v.onloadedmetadata=()=>{v.currentTime=s;v.play().catch(()=>{});};}},8000);}"
+                    + "v.onwaiting=armStall;v.onstalled=armStall;v.onplaying=clearStall;v.onpause=()=>{clearStall();pp.textContent='Play';show();};"
+                    + "v.onplay=()=>{pp.textContent='Pause';show();};v.onended=()=>{localStorage.removeItem(key);};"
                     + "seek.oninput=()=>{v.currentTime=Number(seek.value);show();};"
                     + "pp.onclick=()=>v.paused?v.play():v.pause();"
                     + "document.getElementById('rw').onclick=()=>{v.currentTime=Math.max(0,v.currentTime-15);show();};"
@@ -361,5 +415,6 @@ public class MovieHttpServer {
                     + "document.onmousemove=show;document.onclick=show;"
                     + "document.onkeydown=e=>{show();if(e.key==='Enter'||e.key===' ')v.paused?v.play():v.pause();"
                     + "else if(e.key==='ArrowRight')v.currentTime+=15;else if(e.key==='ArrowLeft')v.currentTime-=15;"
-                    + "else if(e.key==='Backspace'||e.key==='Escape')location.href='/';};show();</script></body></html>";
+                    + "else if(e.key==='Backspace'||e.key==='Escape')location.href='/';};show();"
+                    + "</script></body></html>";
 }
